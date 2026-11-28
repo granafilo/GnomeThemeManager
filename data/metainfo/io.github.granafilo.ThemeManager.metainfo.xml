@@ -54,6 +54,11 @@
   </provides>
 
   <releases>
+    <release version="1.5.5" date="2026-11-28">
+      <description>
+        <p>Release 1.5.5: Complete read-only filesystem (Errno 30) protection across GTK4 linker, theme uninstallation, GTK/Shell theme fork editors, and self-healing per-app Flatpak overrides.</p>
+      </description>
+    </release>
     <release version="1.5.4" date="2026-11-28">
       <description>
         <p>Release 1.5.4: Flatpak sandbox delegation via flatpak-spawn, theme path normalization for read-only user directories, Fedora Extension Manager resolution, and standalone packaging streamline.</p>

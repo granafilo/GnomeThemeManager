@@ -42,7 +42,7 @@ from .models import (
     WizardStepResult,
 )
 from .presets import PresetManager
-from .sandbox_bridge import SandboxBridge
+from .sandbox_bridge import SandboxBridge, ensure_self_flatpak_writable_override
 from .sandbox_theme import SystemThemePreviewSession
 from .scanner import ThemeScanner
 from .shell_editor import ShellThemeForkManager
@@ -108,6 +108,9 @@ class ThemeManager:
             icon_resolver: Custom IconFallbackResolver instance (optional).
             extension_backend: Custom ExtensionBackend instance (optional).
         """
+        if Path("/.flatpak-info").is_file():
+            ensure_self_flatpak_writable_override()
+
         self._scanner = scanner or ThemeScanner()
         self._gtk4_linker = gtk4_linker or GTK4ThemeLinker()
         self._installer = installer or ThemeInstaller()

@@ -17,8 +17,16 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .constants import GTK4_CONFIG_DIR
+from .constants import GTK4_CONFIG_DIR, STATE_DIR
 from .errors import ThemeApplyError, ThemeBackupError, ThemeRollbackError
+from .sandbox_bridge import (
+    host_copy_directory,
+    host_copy_file,
+    host_remove_path,
+    host_symlink,
+    is_in_flatpak_sandbox,
+    is_readonly_os_error,
+)
 
 logger = logging.getLogger("gnome_theme_manager.core")
 
@@ -53,10 +61,12 @@ class GTK4ThemeLinker:
 
     def _load_manifest(self) -> dict[str, Any]:
         """Load existing manifest. Returns a new empty dict if missing or corrupted."""
-        if not self.manifest_path.is_file():
+        candidates = [self.manifest_path, STATE_DIR / "gtk4_manifest.json"]
+        manifest_file = next((p for p in candidates if p.is_file()), None)
+        if manifest_file is None:
             return {"version": 1, "active_theme": None, "entries": {}}
         try:
-            content = self.manifest_path.read_text(encoding="utf-8")
+            content = manifest_file.read_text(encoding="utf-8")
             data = json.loads(content)
             if not isinstance(data, dict) or data.get("version") != 1:
                 return {"version": 1, "active_theme": None, "entries": {}}
@@ -69,12 +79,28 @@ class GTK4ThemeLinker:
         self._write_manifest_atomically(manifest)
 
     def _write_manifest_atomically(self, manifest: dict[str, Any]) -> None:
-        """Write manifest file atomically using a temporary file."""
+        """Write manifest file atomically using a temporary file, falling back to STATE_DIR on EROFS."""
+        payload = json.dumps(manifest, indent=2, sort_keys=True)
         try:
             self.config_root.mkdir(parents=True, exist_ok=True)
             temp_file = self.manifest_path.with_suffix(".tmp")
-            temp_file.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+            temp_file.write_text(payload, encoding="utf-8")
             temp_file.replace(self.manifest_path)
+            return
+        except OSError as err:
+            if is_readonly_os_error(err):
+                try:
+                    fallback_manifest = STATE_DIR / "gtk4_manifest.json"
+                    fallback_manifest.parent.mkdir(parents=True, exist_ok=True)
+                    temp_fb = fallback_manifest.with_suffix(".tmp")
+                    temp_fb.write_text(payload, encoding="utf-8")
+                    temp_fb.replace(fallback_manifest)
+                    return
+                except Exception as fb_err:
+                    raise ThemeApplyError(
+                        f"Failed to save manifest atomically (fallback failed): {fb_err}"
+                    ) from fb_err
+            raise ThemeApplyError(f"Failed to save manifest atomically: {err}") from err
         except Exception as e:
             raise ThemeApplyError(f"Failed to save manifest atomically: {e}") from e
 
@@ -186,14 +212,25 @@ class GTK4ThemeLinker:
         return current_fingerprint == expected_fingerprint
 
     def _backup_entry(self, path: Path, name: str) -> Path:
-        """Create a backup copy of entry in backup_root with unique name."""
+        """Create a backup copy of entry in backup_root with fallback to STATE_DIR on EROFS."""
+        target_backup_root = self.backup_root
         try:
-            self.backup_root.mkdir(parents=True, exist_ok=True)
-            timestamp = int(time.time() * 1000)
-            backup_path = self.backup_root / f"{name}_{timestamp}"
+            target_backup_root.mkdir(parents=True, exist_ok=True)
+            target_backup_root.chmod(0o700)
+        except OSError as mkdir_err:
+            if is_readonly_os_error(mkdir_err):
+                target_backup_root = STATE_DIR / "gtk4_backups"
+                try:
+                    target_backup_root.mkdir(parents=True, exist_ok=True)
+                    target_backup_root.chmod(0o700)
+                except Exception as fb_err:
+                    raise ThemeBackupError(f"Failed to create backup of {path}: {fb_err}") from fb_err
+            else:
+                raise ThemeBackupError(f"Failed to create backup of {path}: {mkdir_err}") from mkdir_err
 
-            # Set safe directory permissions (0700)
-            self.backup_root.chmod(0o700)
+        try:
+            timestamp = int(time.time() * 1000)
+            backup_path = target_backup_root / f"{name}_{timestamp}"
 
             if path.is_symlink():
                 target = os.readlink(path)
@@ -206,6 +243,35 @@ class GTK4ThemeLinker:
             return backup_path
         except Exception as e:
             raise ThemeBackupError(f"Failed to create backup of {path}: {e}") from e
+
+    @staticmethod
+    def _symlink_with_host_fallback(link_target: str, dest_path: Path) -> None:
+        """Create symlink locally or via Flatpak host bridge on read-only filesystem."""
+        try:
+            dest_path.symlink_to(link_target)
+        except OSError as err:
+            if is_readonly_os_error(err) and host_symlink(link_target, dest_path):
+                return
+            raise
+
+    @staticmethod
+    def _copy_with_host_fallback(source_path: Path, dest_path: Path) -> None:
+        """Copy file or directory locally or via Flatpak host bridge on read-only filesystem."""
+        try:
+            if source_path.is_dir():
+                shutil.copytree(source_path, dest_path, symlinks=True)
+            else:
+                shutil.copy2(source_path, dest_path)
+        except (OSError, shutil.Error) as err:
+            if is_readonly_os_error(err):
+                ok = (
+                    host_copy_directory(source_path, dest_path, clean_dest=True)
+                    if source_path.is_dir()
+                    else host_copy_file(source_path, dest_path)
+                )
+                if ok:
+                    return
+            raise
 
     def _restore_entry(self, entry: dict[str, Any], path: Path) -> None:
         """Restore original state of an entry."""
@@ -222,23 +288,23 @@ class GTK4ThemeLinker:
                     bp = Path(backup_file)
                     if bp.is_symlink():
                         orig_target = os.readlink(bp)
-                        path.symlink_to(orig_target)
+                        self._symlink_with_host_fallback(orig_target, path)
                     else:
                         target = entry.get("target")
                         if target:
-                            path.symlink_to(target)
+                            self._symlink_with_host_fallback(str(target), path)
                 else:
                     target = entry.get("target")
                     if target:
-                        path.symlink_to(target)
+                        self._symlink_with_host_fallback(str(target), path)
             elif kind == "file" and backup_file:
                 bp = Path(backup_file)
                 if bp.is_file():
-                    shutil.copy2(bp, path)
+                    self._copy_with_host_fallback(bp, path)
             elif kind == "directory" and backup_file:
                 bp = Path(backup_file)
                 if bp.is_dir():
-                    shutil.copytree(bp, path, symlinks=True)
+                    self._copy_with_host_fallback(bp, path)
         except Exception as e:
             raise ThemeRollbackError(f"Error restoring {path}: {e}") from e
 
@@ -310,6 +376,17 @@ class GTK4ThemeLinker:
 
         try:
             self.config_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as e:
+            if not (
+                is_readonly_os_error(e)
+                and is_in_flatpak_sandbox()
+                and shutil.which("flatpak-spawn") is not None
+            ):
+                raise ThemeApplyError(f"Cannot create directory {self.config_dir}: {e}") from e
+            logger.debug(
+                "GTK4 config directory %s is read-only locally; delegating link creation to host",
+                self.config_dir,
+            )
         except Exception as e:
             raise ThemeApplyError(f"Cannot create directory {self.config_dir}: {e}") from e
 
@@ -400,11 +477,13 @@ class GTK4ThemeLinker:
                 self._safe_remove(dest_path)
                 try:
                     dest_path.symlink_to(target_to_link)
-                except OSError:
-                    if source_file.is_dir():
-                        shutil.copytree(source_file, dest_path)
+                except OSError as sym_err:
+                    if is_readonly_os_error(sym_err) and host_symlink(
+                        str(target_to_link), dest_path
+                    ):
+                        pass
                     else:
-                        shutil.copy2(source_file, dest_path)
+                        self._copy_with_host_fallback(source_file, dest_path)
 
                 new_entry["managed_fingerprint"] = self._fingerprint_entry(dest_path)
                 new_entries[name] = new_entry
@@ -516,18 +595,24 @@ class GTK4ThemeLinker:
     def _safe_symlink(self, source: Path, target: Path) -> None:
         """Safely create a symlink, removing any prior file or link."""
         self._safe_remove(target)
+        resolved = source.resolve()
         try:
-            target.symlink_to(source.resolve())
-        except OSError:
-            if source.is_dir():
-                shutil.copytree(source, target)
-            else:
-                shutil.copy2(source, target)
+            target.symlink_to(resolved)
+        except OSError as sym_err:
+            if is_readonly_os_error(sym_err) and host_symlink(str(resolved), target):
+                return
+            self._copy_with_host_fallback(source, target)
 
     @staticmethod
     def _safe_remove(path: Path) -> None:
-        """Safely remove a file, symlink, or directory."""
-        if path.is_symlink() or path.is_file():
-            path.unlink(missing_ok=True)
-        elif path.is_dir():
-            shutil.rmtree(path, ignore_errors=True)
+        """Safely remove a file, symlink, or directory, falling back to host bridge on EROFS."""
+        try:
+            if path.is_symlink() or path.is_file():
+                path.unlink(missing_ok=True)
+            elif path.is_dir():
+                shutil.rmtree(path)
+        except OSError as err:
+            if is_readonly_os_error(err) and host_remove_path(path):
+                return
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)

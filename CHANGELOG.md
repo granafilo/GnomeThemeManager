@@ -2,6 +2,14 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.5.5] - 2026-11-28
+
+### Fixed
+- **Self-Healing Per-App Flatpak Overrides**: Prevent `SandboxBridge.propagate_to_flatpak()` from downgrading GNOME Theme Manager's own directories (`~/.themes`, `~/.icons`, `~/.local/share/themes`, `~/.config/gtk-4.0`, etc.) to read-only (`:ro`) via `overrides/global` by automatically writing and self-healing `:create` overrides in `~/.local/share/flatpak/overrides/io.github.granafilo.ThemeManager`.
+- **Installer Libadwaita Symlinks & Uninstall on Read-Only FS**: Guard `gtk4_dir.mkdir()` and Libadwaita symlink creation in `ThemeInstaller._ensure_gtk4_libadwaita_symlinks()` with `flatpak-spawn --host` symlink fallback, and add host-bridge removal fallback to `ThemeInstaller.uninstall()`.
+- **GTK4 Theme Linker Read-Only Sandbox Resilience**: Add automatic `STATE_DIR` fallback for GTK4 backups/manifest and `flatpak-spawn --host` symlink/copy/remove fallbacks in `GTK4ThemeLinker` when `~/.config/gtk-4.0` is mounted read-only; add `--filesystem=~/.local/share/gnome-theme-manager:create` to Flatpak manifest.
+- **Theme Editor GTK & Shell Fork Read-Only Fallbacks**: Stage GTK and GNOME Shell theme forks in temporary directories and automatically fall back to alternate writable user theme directories or `flatpak-spawn --host` tar streaming upon encountering `Errno 30` (`EROFS`).
+
 ## [1.5.4] - 2026-11-28
 
 ### Fixed

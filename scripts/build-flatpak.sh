@@ -18,7 +18,7 @@ NC='\033[0m' # No Color
 
 APP_NAME="GNOMEThemeManager"
 APP_ID="io.github.granafilo.ThemeManager"
-VERSION="1.5.4"
+VERSION="1.5.5"
 ARCH="${ARCH:-x86_64}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -113,7 +113,7 @@ echo -e "${BLUE}Standalone Offline Bundle:${NC} $BUNDLE_FILE"
 echo -e "\n${YELLOW}How to install/update and run the application:${NC}"
 echo -e "  • ${GREEN}Quick Update / Reinstall (Passwordless):${NC}"
 echo -e "    flatpak install --user --reinstall -y $BUNDLE_FILE"
-echo -e "    flatpak override --user --filesystem=~/.local/share/icons:create --filesystem=~/.local/share/themes:create --filesystem=xdg-data/themes:create --filesystem=xdg-data/icons:create --filesystem=~/.local/share/gnome-shell/extensions:create --filesystem=~/.icons:create --filesystem=~/.themes:create $APP_ID"
+echo -e "    flatpak override --user --filesystem=~/.local/share/icons:create --filesystem=~/.local/share/themes:create --filesystem=xdg-data/themes:create --filesystem=xdg-data/icons:create --filesystem=~/.local/share/gnome-shell/extensions:create --filesystem=~/.icons:create --filesystem=~/.themes:create --filesystem=~/.config/gtk-4.0:create --filesystem=xdg-config/gtk-4.0:create --filesystem=~/.config/gtk-3.0:create --filesystem=xdg-config/gtk-3.0:create --filesystem=~/.local/share/gnome-theme-manager:create $APP_ID"
 echo -e "\n  • ${GREEN}Run the application:${NC}"
 echo -e "    flatpak run $APP_ID"
 echo -e "${GREEN}====================================================${NC}\n"
@@ -135,6 +135,12 @@ if [[ "$*" == *"--install"* ]] || [[ "$*" == *"-i"* ]]; then
         --filesystem=~/.local/share/icons:create \
         --filesystem=xdg-data/icons:create \
         --filesystem=~/.local/share/gnome-shell/extensions:create \
+        --filesystem=~/.config/gtk-4.0:create \
+        --filesystem=xdg-config/gtk-4.0:create \
+        --filesystem=~/.config/gtk-3.0:create \
+        --filesystem=xdg-config/gtk-3.0:create \
+        --filesystem=~/.local/share/gnome-theme-manager:create \
+        --filesystem=xdg-data/gnome-theme-manager:create \
         "$APP_ID"
 
     echo -e "${YELLOW}Integrating application launcher and icons for immediate desktop visibility...${NC}"

@@ -41,11 +41,13 @@ finish-args:
   - --filesystem=~/.config/gtk-4.0:create
   - --filesystem=~/.config/gtk-3.0:create
   - --filesystem=~/.config/gnome-theme-manager:create
+  - --filesystem=~/.local/share/gnome-theme-manager:create
   - --filesystem=~/.local/state/gnome-theme-manager:create
   - --filesystem=~/.local/share/org.gnome.Ptyxis:create
   - --filesystem=~/.config/alacritty:create
   - --filesystem=~/.config/kitty:create
   - --filesystem=xdg-data/org.gnome.Ptyxis:create
+  - --filesystem=xdg-data/gnome-theme-manager:create
   - --filesystem=xdg-config/gtk-4.0:create
   - --filesystem=xdg-config/gtk-3.0:create
   - --filesystem=xdg-config/gnome-theme-manager:create

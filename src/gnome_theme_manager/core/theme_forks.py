@@ -11,12 +11,15 @@ import json
 import logging
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .constants import THEME_FORKS_FILE, get_user_themes_dirs
+from .installer import _get_writable_dir, _is_dir_writable
+from .sandbox_bridge import host_copy_directory, host_remove_path, is_readonly_os_error
 
 logger = logging.getLogger("gnome_theme_manager.core.theme_forks")
 
@@ -179,9 +182,10 @@ class ThemeForkManager:
             self._user_themes_dir = Path(user_themes_dir).expanduser()
         else:
             user_dirs = get_user_themes_dirs()
-            # Prefer ~/.themes for legacy compat or ~/.local/share/themes
+            # Prefer ~/.themes if writable, falling back to ~/.local/share/themes
             legacy_themes = Path.home() / ".themes"
-            self._user_themes_dir = legacy_themes if legacy_themes in user_dirs else user_dirs[0]
+            preferred = legacy_themes if legacy_themes in user_dirs else user_dirs[0]
+            self._user_themes_dir = _get_writable_dir(preferred, user_dirs)
 
         self._state_file = (
             Path(state_file).expanduser()
@@ -277,41 +281,78 @@ class ThemeForkManager:
         dest_dir_name = clean_name
         dest_dir = self._user_themes_dir / dest_dir_name
 
-        dest_dir.mkdir(parents=True, exist_ok=True)
+        if dest_dir.exists() and not overwrite:
+            raise FileExistsError(f"Theme fork directory already exists: {dest_dir}")
 
-        # Copy base theme tree into dest_dir (merging if directory already exists)
-        shutil.copytree(base_path, dest_dir, symlinks=True, dirs_exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmp_str:
+            stage_dir = Path(tmp_str) / dest_dir_name
+            stage_dir.mkdir(parents=True, exist_ok=True)
 
-        # Search for and modify all CSS stylesheets
-        css_targets = [
-            dest_dir / "gtk-4.0" / "gtk.css",
-            dest_dir / "gtk-4.0" / "gtk-dark.css",
-            dest_dir / "gtk-3.0" / "gtk.css",
-            dest_dir / "gtk-3.0" / "gtk-main.css",
-            dest_dir / "gtk.css",
-        ]
+            # Preserve any existing contents (e.g. gnome-shell component) if merging
+            if dest_dir.is_dir():
+                shutil.copytree(dest_dir, stage_dir, symlinks=True, dirs_exist_ok=True)
 
-        modified_any_css = False
-        for css_file in css_targets:
-            if css_file.is_file():
-                try:
-                    orig_content = css_file.read_text(encoding="utf-8", errors="replace")
-                    updated = _inject_colors_in_css(orig_content, colors)
-                    css_file.write_text(updated, encoding="utf-8")
-                    modified_any_css = True
-                except Exception as err:
-                    logger.warning("Failed injecting colors into %s: %s", css_file, err)
+            # Copy base theme tree into stage_dir
+            shutil.copytree(base_path, stage_dir, symlinks=True, dirs_exist_ok=True)
 
-        # If no CSS existed (e.g. gresource only), create gtk-4.0/gtk.css with overrides
-        if not modified_any_css:
-            gtk4_dir = dest_dir / "gtk-4.0"
-            gtk4_dir.mkdir(parents=True, exist_ok=True)
-            fallback_css = dest_dir / "gtk-4.0" / "gtk.css"
-            fallback_content = _inject_colors_in_css("", colors)
-            fallback_css.write_text(fallback_content, encoding="utf-8")
+            # Search for and modify all CSS stylesheets
+            css_targets = [
+                stage_dir / "gtk-4.0" / "gtk.css",
+                stage_dir / "gtk-4.0" / "gtk-dark.css",
+                stage_dir / "gtk-3.0" / "gtk.css",
+                stage_dir / "gtk-3.0" / "gtk-main.css",
+                stage_dir / "gtk.css",
+            ]
 
-        # Update index.theme Name=(edited)
-        _update_index_theme_label(dest_dir / "index.theme", dest_dir_name)
+            modified_any_css = False
+            for css_file in css_targets:
+                if css_file.is_file():
+                    try:
+                        orig_content = css_file.read_text(encoding="utf-8", errors="replace")
+                        updated = _inject_colors_in_css(orig_content, colors)
+                        css_file.write_text(updated, encoding="utf-8")
+                        modified_any_css = True
+                    except Exception as err:
+                        logger.warning("Failed injecting colors into %s: %s", css_file, err)
+
+            # If no CSS existed (e.g. gresource only), create gtk-4.0/gtk.css with overrides
+            if not modified_any_css:
+                gtk4_dir = stage_dir / "gtk-4.0"
+                gtk4_dir.mkdir(parents=True, exist_ok=True)
+                fallback_css = stage_dir / "gtk-4.0" / "gtk.css"
+                fallback_content = _inject_colors_in_css("", colors)
+                fallback_css.write_text(fallback_content, encoding="utf-8")
+
+            # Update index.theme Name=(edited)
+            _update_index_theme_label(stage_dir / "index.theme", dest_dir_name)
+
+            # Deploy staged fork to destination with read-only filesystem fallback
+            try:
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(stage_dir, dest_dir, symlinks=True, dirs_exist_ok=True)
+            except (OSError, shutil.Error) as err:
+                if not is_readonly_os_error(err):
+                    raise
+                deployed = False
+                for candidate_base in get_user_themes_dirs():
+                    resolved_base = candidate_base.expanduser().resolve()
+                    if resolved_base != dest_dir.parent.resolve() and _is_dir_writable(
+                        resolved_base
+                    ):
+                        alt_dest = resolved_base / dest_dir_name
+                        alt_dest.mkdir(parents=True, exist_ok=True)
+                        shutil.copytree(stage_dir, alt_dest, symlinks=True, dirs_exist_ok=True)
+                        dest_dir = alt_dest
+                        deployed = True
+                        logger.info("Created theme fork in fallback directory: %s", dest_dir)
+                        break
+
+                if not deployed:
+                    if host_copy_directory(stage_dir, dest_dir, clean_dest=False):
+                        deployed = True
+                        logger.info("Created theme fork via Flatpak host bridge: %s", dest_dir)
+                    else:
+                        raise
 
         now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         fork = ThemeFork(
@@ -361,21 +402,29 @@ class ThemeForkManager:
             None,
         )
 
+        def _remove_dir_safe(p: Path) -> None:
+            try:
+                shutil.rmtree(p)
+            except OSError as rm_err:
+                if is_readonly_os_error(rm_err) and host_remove_path(p):
+                    return
+                raise
+
         if target is None:
             # Check if directory exists directly in user themes
             candidate = self._user_themes_dir / clean_gtk4
             if candidate.is_dir():
-                shutil.rmtree(candidate)
+                _remove_dir_safe(candidate)
                 return True
             candidate_raw = self._user_themes_dir / clean_input
             if candidate_raw.is_dir():
-                shutil.rmtree(candidate_raw)
+                _remove_dir_safe(candidate_raw)
                 return True
             raise FileNotFoundError(f"Theme fork '{fork_name_or_path}' not found.")
 
         if target.fork_path.exists() and target.fork_path.is_dir():
             try:
-                shutil.rmtree(target.fork_path)
+                _remove_dir_safe(target.fork_path)
                 logger.info("Removed theme fork directory: %s", target.fork_path)
             except Exception as err:
                 logger.error("Failed to delete fork directory %s: %s", target.fork_path, err)

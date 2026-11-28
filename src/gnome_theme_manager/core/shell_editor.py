@@ -10,12 +10,15 @@ import json
 import logging
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .constants import THEME_FORKS_FILE, get_user_themes_dirs
+from .installer import _get_writable_dir, _is_dir_writable
+from .sandbox_bridge import host_copy_directory, host_remove_path, is_readonly_os_error
 
 logger = logging.getLogger("gnome_theme_manager.core.shell_editor")
 
@@ -247,7 +250,8 @@ class ShellThemeForkManager:
         else:
             user_dirs = get_user_themes_dirs()
             legacy_themes = Path.home() / ".themes"
-            self._user_themes_dir = legacy_themes if legacy_themes in user_dirs else user_dirs[0]
+            preferred = legacy_themes if legacy_themes in user_dirs else user_dirs[0]
+            self._user_themes_dir = _get_writable_dir(preferred, user_dirs)
 
         self._state_file = (
             Path(state_file).expanduser()
@@ -328,66 +332,109 @@ class ShellThemeForkManager:
         if dest_dir.exists() and not overwrite:
             raise FileExistsError(f"Shell fork directory already exists: {dest_dir}")
 
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        dest_shell_dir = dest_dir / "gnome-shell"
-        if dest_shell_dir.exists() and overwrite:
-            shutil.rmtree(dest_shell_dir)
-        dest_shell_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory() as tmp_str:
+            stage_dir = Path(tmp_str) / fork_name
+            stage_dir.mkdir(parents=True, exist_ok=True)
+            stage_shell_dir = stage_dir / "gnome-shell"
+            stage_shell_dir.mkdir(parents=True, exist_ok=True)
 
-        # Copy original gnome-shell contents if present
-        orig_shell = base_theme_path / "gnome-shell"
-        if orig_shell.is_dir():
-            for item in orig_shell.iterdir():
-                if item.is_file():
-                    shutil.copy2(item, dest_shell_dir / item.name)
-                elif item.is_dir():
-                    shutil.copytree(
-                        item, dest_shell_dir / item.name, symlinks=True, dirs_exist_ok=True
-                    )
-        elif (base_theme_path / "gnome-shell.css").is_file():
-            shutil.copy2(base_theme_path / "gnome-shell.css", dest_shell_dir / "gnome-shell.css")
+            # Copy original gnome-shell contents if present
+            orig_shell = base_theme_path / "gnome-shell"
+            if orig_shell.is_dir():
+                for item in orig_shell.iterdir():
+                    if item.is_file():
+                        shutil.copy2(item, stage_shell_dir / item.name)
+                    elif item.is_dir():
+                        shutil.copytree(
+                            item, stage_shell_dir / item.name, symlinks=True, dirs_exist_ok=True
+                        )
+            elif (base_theme_path / "gnome-shell.css").is_file():
+                shutil.copy2(
+                    base_theme_path / "gnome-shell.css", stage_shell_dir / "gnome-shell.css"
+                )
 
-        # Generate CSS override
-        css_file = dest_shell_dir / "gnome-shell.css"
-        initial_css = (
-            css_file.read_text(encoding="utf-8", errors="replace") if css_file.is_file() else ""
-        )
-        updated_css = generate_shell_css_override(initial_css, colors)
-        css_file.write_text(updated_css, encoding="utf-8")
-
-        # Write or update index.theme metadata
-        index_file = dest_dir / "index.theme"
-        if index_file.is_file():
-            try:
-                lines = index_file.read_text(encoding="utf-8", errors="replace").splitlines()
-                has_metatheme_sec = False
-                has_shell_theme = False
-                updated_lines = []
-                for line in lines:
-                    if line.strip() == "[X-GNOME-Metatheme]":
-                        has_metatheme_sec = True
-                        updated_lines.append(line)
-                    elif line.strip().startswith("GnomeShellTheme="):
-                        has_shell_theme = True
-                        updated_lines.append(f"GnomeShellTheme={fork_name}")
-                    else:
-                        updated_lines.append(line)
-                if not has_metatheme_sec:
-                    updated_lines.extend(
-                        ["", "[X-GNOME-Metatheme]", f"GnomeShellTheme={fork_name}"]
-                    )
-                elif not has_shell_theme:
-                    updated_lines.append(f"GnomeShellTheme={fork_name}")
-                index_file.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
-            except Exception as err:
-                logger.warning("Failed updating index.theme for shell fork: %s", err)
-        else:
-            index_content = (
-                f"[Desktop Entry]\nType=X-GNOME-Metatheme\nName={fork_name} (edited)\n"
-                f"Comment=Custom Theme created with GnomeThemeManager\n"
-                f"Encoding=UTF-8\n\n[X-GNOME-Metatheme]\nGtkTheme={fork_name}\nGnomeShellTheme={fork_name}\n"
+            # Generate CSS override
+            css_file = stage_shell_dir / "gnome-shell.css"
+            initial_css = (
+                css_file.read_text(encoding="utf-8", errors="replace") if css_file.is_file() else ""
             )
-            index_file.write_text(index_content, encoding="utf-8")
+            updated_css = generate_shell_css_override(initial_css, colors)
+            css_file.write_text(updated_css, encoding="utf-8")
+
+            # Write or update index.theme metadata (preserving existing index.theme if present in dest_dir)
+            existing_index = dest_dir / "index.theme"
+            stage_index = stage_dir / "index.theme"
+            if existing_index.is_file():
+                try:
+                    lines = existing_index.read_text(
+                        encoding="utf-8", errors="replace"
+                    ).splitlines()
+                    has_metatheme_sec = False
+                    has_shell_theme = False
+                    updated_lines = []
+                    for line in lines:
+                        if line.strip() == "[X-GNOME-Metatheme]":
+                            has_metatheme_sec = True
+                            updated_lines.append(line)
+                        elif line.strip().startswith("GnomeShellTheme="):
+                            has_shell_theme = True
+                            updated_lines.append(f"GnomeShellTheme={fork_name}")
+                        else:
+                            updated_lines.append(line)
+                    if not has_metatheme_sec:
+                        updated_lines.extend(
+                            ["", "[X-GNOME-Metatheme]", f"GnomeShellTheme={fork_name}"]
+                        )
+                    elif not has_shell_theme:
+                        updated_lines.append(f"GnomeShellTheme={fork_name}")
+                    stage_index.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+                except Exception as err:
+                    logger.warning("Failed updating index.theme for shell fork: %s", err)
+            else:
+                index_content = (
+                    f"[Desktop Entry]\nType=X-GNOME-Metatheme\nName={fork_name} (edited)\n"
+                    f"Comment=Custom Theme created with GnomeThemeManager\n"
+                    f"Encoding=UTF-8\n\n[X-GNOME-Metatheme]\nGtkTheme={fork_name}\nGnomeShellTheme={fork_name}\n"
+                )
+                stage_index.write_text(index_content, encoding="utf-8")
+
+            # Deploy staged shell fork to destination with read-only filesystem fallback
+            try:
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                dest_shell_dir = dest_dir / "gnome-shell"
+                if dest_shell_dir.exists() and overwrite:
+                    shutil.rmtree(dest_shell_dir)
+                shutil.copytree(stage_dir, dest_dir, symlinks=True, dirs_exist_ok=True)
+            except (OSError, shutil.Error) as err:
+                if not is_readonly_os_error(err):
+                    raise
+                deployed = False
+                for candidate_base in get_user_themes_dirs():
+                    resolved_base = candidate_base.expanduser().resolve()
+                    if resolved_base != dest_dir.parent.resolve() and _is_dir_writable(
+                        resolved_base
+                    ):
+                        alt_dest = resolved_base / fork_name
+                        alt_dest.mkdir(parents=True, exist_ok=True)
+                        if dest_dir.is_dir():
+                            shutil.copytree(dest_dir, alt_dest, symlinks=True, dirs_exist_ok=True)
+                        alt_shell_dir = alt_dest / "gnome-shell"
+                        if alt_shell_dir.exists() and overwrite:
+                            shutil.rmtree(alt_shell_dir)
+                        shutil.copytree(stage_dir, alt_dest, symlinks=True, dirs_exist_ok=True)
+                        dest_dir = alt_dest
+                        deployed = True
+                        logger.info("Created shell fork in fallback directory: %s", dest_dir)
+                        break
+
+                if not deployed:
+                    if overwrite and (dest_dir / "gnome-shell").exists():
+                        host_remove_path(dest_dir / "gnome-shell")
+                    if host_copy_directory(stage_dir, dest_dir, clean_dest=False):
+                        deployed = True
+                        logger.info("Created shell fork via Flatpak host bridge: %s", dest_dir)
+                    else:
+                        raise
 
         fork = ShellThemeFork(
             fork_name=fork_name,
@@ -410,7 +457,11 @@ class ShellThemeForkManager:
             dest_dir = self._user_themes_dir / clean_input
 
         if dest_dir.is_dir():
-            shutil.rmtree(dest_dir)
+            try:
+                shutil.rmtree(dest_dir)
+            except OSError as rm_err:
+                if not (is_readonly_os_error(rm_err) and host_remove_path(dest_dir)):
+                    raise
 
         if self._state_file.is_file():
             try:

@@ -13,12 +13,12 @@ import json
 import logging
 import os
 import shutil
-import subprocess
 import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
 
+from . import sandbox_bridge as _sandbox_bridge
 from .constants import USER_ICONS_DIRS, USER_THEMES_DIRS
 from .errors import ArchiveExtractionError, ThemeNotFoundError, ThemeValidationError
 from .models import Theme, ThemeType
@@ -529,9 +529,8 @@ class ThemeInstaller:
                 shutil.rmtree(dest_dir)
             shutil.copytree(source_dir, dest_dir, symlinks=True, ignore_dangling_symlinks=True)
             return dest_dir
-        except OSError as err:
-            is_ro = getattr(err, "errno", None) == 30 or isinstance(err, PermissionError)
-            if not is_ro:
+        except (OSError, shutil.Error) as err:
+            if not _sandbox_bridge.is_readonly_os_error(err):
                 raise
 
             logger.warning(
@@ -554,13 +553,11 @@ class ThemeInstaller:
                         "Successfully installed theme into fallback user directory: %s", alt_dest
                     )
                     return alt_dest
-                except OSError as alt_err:
+                except (OSError, shutil.Error) as alt_err:
                     logger.warning("Fallback directory '%s' also failed: %s", alt_base, alt_err)
 
             # Flatpak Host Fallback: If sandbox filesystem is read-only, try flatpak-spawn host bridge
-            from .sandbox_bridge import is_in_flatpak_sandbox
-
-            if is_in_flatpak_sandbox() and shutil.which("flatpak-spawn"):
+            if _sandbox_bridge.is_in_flatpak_sandbox() and shutil.which("flatpak-spawn"):
                 logger.info(
                     "Attempting Flatpak host spawn extraction fallback for '%s'...", dest_dir
                 )
@@ -600,30 +597,7 @@ class ThemeInstaller:
     @staticmethod
     def _install_via_host_tar(source_dir: Path, dest_dir: Path) -> bool:
         """Install directory via flatpak-spawn host bridge by piping tar stream."""
-        try:
-            tar_cmd = ["tar", "-cf", "-", "-C", str(source_dir), "."]
-            host_cmd = [
-                "flatpak-spawn",
-                "--host",
-                "sh",
-                "-c",
-                f'mkdir -p "{dest_dir}" && tar -xf - -C "{dest_dir}"',
-            ]
-            p_tar = subprocess.Popen(tar_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            p_host = subprocess.Popen(
-                host_cmd,
-                stdin=p_tar.stdout,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-            )
-            if p_tar.stdout:
-                p_tar.stdout.close()
-            _, _err_host = p_host.communicate(timeout=20)
-            p_tar.wait(timeout=5)
-            return p_host.returncode == 0
-        except Exception as ex:
-            logger.debug("Failed host tar installation fallback: %s", ex)
-            return False
+        return _sandbox_bridge.host_copy_directory(source_dir, dest_dir, clean_dest=True)
 
     def install_directory(
         self,
@@ -781,61 +755,57 @@ class ThemeInstaller:
 
         gtk4_dir = dest_dir / "gtk-4.0"
 
-        if has_any_libadwaita:
-            gtk4_dir.mkdir(parents=True, exist_ok=True)
+        def _create_rel_link(link_path: Path, rel_target: str) -> None:
+            try:
+                gtk4_dir.mkdir(parents=True, exist_ok=True)
+                link_path.symlink_to(rel_target)
+            except OSError as exc:
+                if _sandbox_bridge.is_readonly_os_error(exc) and _sandbox_bridge.host_symlink(
+                    rel_target, link_path
+                ):
+                    return
+                logger.debug("Failed creating symlink %s -> %s: %s", link_path, rel_target, exc)
 
+        if has_any_libadwaita:
             # 1. Symlink libadwaita.css into gtk-4.0/ if not already present
             dest_libadw = gtk4_dir / "libadwaita.css"
-            if not dest_libadw.exists():
-                try:
-                    if has_libadw_root:
-                        dest_libadw.symlink_to("../libadwaita.css")
-                    elif has_libadw_dir_css:
-                        dest_libadw.symlink_to("../libadwaita/libadwaita.css")
-                    elif has_libadw_dir_gtk:
-                        dest_libadw.symlink_to("../libadwaita/gtk.css")
-                except OSError as exc:
-                    logger.debug("Failed creating libadwaita.css symlink in %s: %s", gtk4_dir, exc)
+            created_libadw = dest_libadw.exists()
+            if not created_libadw:
+                if has_libadw_root:
+                    _create_rel_link(dest_libadw, "../libadwaita.css")
+                    created_libadw = True
+                elif has_libadw_dir_css:
+                    _create_rel_link(dest_libadw, "../libadwaita/libadwaita.css")
+                    created_libadw = True
+                elif has_libadw_dir_gtk:
+                    _create_rel_link(dest_libadw, "../libadwaita/gtk.css")
+                    created_libadw = True
 
             # 2. Symlink libadwaita-dark.css into gtk-4.0/ if not already present
             dest_libadw_dark = gtk4_dir / "libadwaita-dark.css"
             if not dest_libadw_dark.exists():
-                try:
-                    if has_libadw_dark_root:
-                        dest_libadw_dark.symlink_to("../libadwaita-dark.css")
-                    elif has_libadw_dir_dark:
-                        dest_libadw_dark.symlink_to("../libadwaita/libadwaita-dark.css")
-                    elif has_libadw_dir_gtk_dark:
-                        dest_libadw_dark.symlink_to("../libadwaita/gtk-dark.css")
-                except OSError as exc:
-                    logger.debug(
-                        "Failed creating libadwaita-dark.css symlink in %s: %s", gtk4_dir, exc
-                    )
+                if has_libadw_dark_root:
+                    _create_rel_link(dest_libadw_dark, "../libadwaita-dark.css")
+                elif has_libadw_dir_dark:
+                    _create_rel_link(dest_libadw_dark, "../libadwaita/libadwaita-dark.css")
+                elif has_libadw_dir_gtk_dark:
+                    _create_rel_link(dest_libadw_dark, "../libadwaita/gtk-dark.css")
 
             # 3. If gtk-4.0/gtk.css is missing, point it to libadwaita.css
             dest_gtk = gtk4_dir / "gtk.css"
-            if not dest_gtk.exists() and dest_libadw.exists():
-                try:
-                    dest_gtk.symlink_to("libadwaita.css")
-                except OSError:
-                    pass
+            if not dest_gtk.exists() and (dest_libadw.exists() or created_libadw):
+                _create_rel_link(dest_gtk, "libadwaita.css")
 
         # 4. If GNOME 50+ and theme has gtk-4.0/gtk.css but no libadwaita.css, create symlink
         if is_gnome_50_plus(ver) and gtk4_dir.is_dir():
             dest_libadw = gtk4_dir / "libadwaita.css"
             dest_gtk = gtk4_dir / "gtk.css"
             if dest_gtk.exists() and not dest_libadw.exists():
-                try:
-                    dest_libadw.symlink_to("gtk.css")
-                except OSError:
-                    pass
+                _create_rel_link(dest_libadw, "gtk.css")
             dest_libadw_dark = gtk4_dir / "libadwaita-dark.css"
             dest_gtk_dark = gtk4_dir / "gtk-dark.css"
             if dest_gtk_dark.exists() and not dest_libadw_dark.exists():
-                try:
-                    dest_libadw_dark.symlink_to("gtk-dark.css")
-                except OSError:
-                    pass
+                _create_rel_link(dest_libadw_dark, "gtk-dark.css")
 
     def install(
         self,
@@ -1019,7 +989,19 @@ class ThemeInstaller:
                 "theme not found in user directories (~/.local/share/... or ~/.themes, ~/.icons)."
             )
 
-        shutil.rmtree(found_user_path)
+        try:
+            shutil.rmtree(found_user_path)
+        except OSError as err:
+            if _sandbox_bridge.is_readonly_os_error(err) and _sandbox_bridge.host_remove_path(
+                found_user_path
+            ):
+                logger.info(
+                    "Uninstalled theme '%s' via Flatpak host bridge: %s",
+                    theme_name,
+                    found_user_path,
+                )
+            else:
+                raise
 
         # Also clean up any recorded entry in theme_forks.json if applicable
         try:

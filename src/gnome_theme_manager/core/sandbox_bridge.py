@@ -8,6 +8,7 @@ managed by Flatpak or Snap.
 """
 
 import configparser
+import errno
 import logging
 import os
 import shlex
@@ -77,6 +78,8 @@ KNOWN_SNAP_COMMON_THEMES: frozenset[str] = frozenset(
     }
 )
 
+APP_FLATPAK_ID: str = "io.github.granafilo.ThemeManager"
+
 DEFAULT_FLATPAK_FILESYSTEM_OVERRIDES: tuple[str, ...] = (
     "xdg-config/gtk-4.0:ro",
     "xdg-config/gtk-3.0:ro",
@@ -86,6 +89,26 @@ DEFAULT_FLATPAK_FILESYSTEM_OVERRIDES: tuple[str, ...] = (
     "~/.local/share/icons:ro",
     "~/.themes:ro",
     "~/.icons:ro",
+)
+
+SELF_FLATPAK_WRITABLE_FILESYSTEMS: tuple[str, ...] = (
+    "xdg-config/gtk-4.0:create",
+    "xdg-config/gtk-3.0:create",
+    "xdg-config/gnome-theme-manager:create",
+    "xdg-data/themes:create",
+    "xdg-data/icons:create",
+    "xdg-data/gnome-theme-manager:create",
+    "xdg-data/gnome-shell/extensions:create",
+    "~/.config/gtk-4.0:create",
+    "~/.config/gtk-3.0:create",
+    "~/.config/gnome-theme-manager:create",
+    "~/.local/share/themes:create",
+    "~/.local/share/icons:create",
+    "~/.local/share/gnome-theme-manager:create",
+    "~/.local/share/gnome-shell/extensions:create",
+    "~/.local/state/gnome-theme-manager:create",
+    "~/.themes:create",
+    "~/.icons:create",
 )
 
 
@@ -126,6 +149,245 @@ def wrap_host_command(cmd: list[str]) -> list[str]:
     ):
         return ["flatpak-spawn", "--host", *cmd]
     return list(cmd)
+
+
+def is_readonly_os_error(err: BaseException) -> bool:
+    """Return True if an exception indicates a read-only filesystem or sandbox write block."""
+    if isinstance(err, PermissionError):
+        return True
+    if isinstance(err, shutil.Error) and err.args:
+        items = err.args[0]
+        if isinstance(items, list) and items:
+            joined = " ".join(str(it) for it in items).lower()
+            return (
+                "errno 30" in joined
+                or "read-only file system" in joined
+                or "errno 13" in joined
+                or "permission denied" in joined
+                or "errno 1]" in joined
+                or "operation not permitted" in joined
+            )
+    if isinstance(err, OSError):
+        return getattr(err, "errno", None) in (errno.EROFS, errno.EACCES, errno.EPERM)
+    return False
+
+
+_FORBIDDEN_HOST_PREFIXES: tuple[Path, ...] = (
+    Path("/usr"),
+    Path("/bin"),
+    Path("/sbin"),
+    Path("/etc"),
+    Path("/lib"),
+    Path("/lib64"),
+    Path("/var"),
+    Path("/boot"),
+    Path("/proc"),
+    Path("/sys"),
+    Path("/dev"),
+    Path("/opt"),
+    Path("/run"),
+)
+
+
+def _is_safe_host_path(target_path: Path) -> bool:
+    """Verify target_path is an absolute user/temp path and never a system or root directory."""
+    if not target_path.is_absolute():
+        return False
+    try:
+        # Resolve parent only so leaf symlinks (e.g. ~/.config/gtk-4.0/gtk.css -> /usr/share/...) are allowed
+        candidate = target_path.parent.resolve() / target_path.name
+    except OSError:
+        return False
+
+    home = Path.home().resolve()
+    if candidate in (Path("/"), home):
+        return False
+
+    for forbidden in _FORBIDDEN_HOST_PREFIXES:
+        if candidate == forbidden or candidate.is_relative_to(forbidden):
+            return False
+
+    return True
+
+
+def ensure_self_flatpak_writable_override(home_dir: Path | None = None) -> bool:
+    """Ensure io.github.granafilo.ThemeManager keeps :create permissions in per-app overrides.
+
+    In Flatpak, `~/.local/share/flatpak/overrides/global` overrides the app's manifest `finish-args`.
+    Writing `:ro` to `global` for other desktop apps would make GnomeThemeManager's own directories
+    read-only on next launch unless countered by `~/.local/share/flatpak/overrides/<APP_ID>`.
+    """
+    base_home = (home_dir or Path.home()).expanduser()
+    override_dir = base_home / ".local" / "share" / "flatpak" / "overrides"
+    override_file = override_dir / APP_FLATPAK_ID
+
+    def _base_prefix(spec: str) -> str:
+        for suffix in (":create", ":rw", ":ro"):
+            if spec.endswith(suffix):
+                return spec[: -len(suffix)]
+        return spec
+
+    try:
+        override_dir.mkdir(parents=True, exist_ok=True)
+        parser = _CaseSensitiveConfigParser(interpolation=None)
+        if override_file.is_file():
+            try:
+                parser.read(override_file, encoding="utf-8")
+            except Exception:
+                pass
+
+        if not parser.has_section("Context"):
+            parser.add_section("Context")
+
+        existing_fs = parser.get("Context", "filesystems", fallback="")
+        raw_tokens = [f.strip() for f in existing_fs.split(";") if f.strip()]
+        managed_prefixes = {_base_prefix(req) for req in SELF_FLATPAK_WRITABLE_FILESYSTEMS}
+
+        cleaned_list = [tok for tok in raw_tokens if _base_prefix(tok) not in managed_prefixes]
+        for req in SELF_FLATPAK_WRITABLE_FILESYSTEMS:
+            if req not in cleaned_list:
+                cleaned_list.append(req)
+
+        parser.set("Context", "filesystems", ";".join(cleaned_list) + ";")
+        with open(override_file, "w", encoding="utf-8") as f:
+            parser.write(f)
+        return True
+    except Exception as err:
+        logger.debug("Could not write self Flatpak override %s: %s", override_file, err)
+        return False
+
+
+def host_copy_directory(source_dir: Path, dest_dir: Path, clean_dest: bool = True) -> bool:
+    """Stream source_dir to dest_dir on the host via flatpak-spawn tar pipe."""
+    if not (is_in_flatpak_sandbox() and shutil.which("flatpak-spawn")):
+        return False
+    if not _is_safe_host_path(dest_dir):
+        logger.warning("Refusing host_copy_directory to unsafe path: %s", dest_dir)
+        return False
+    try:
+        tar_cmd = ["tar", "-cf", "-", "-C", str(source_dir), "."]
+        clean_flag = "1" if clean_dest else "0"
+        host_script = (
+            'if [ "$2" = "1" ]; then rm -rf -- "$1"; fi && '
+            'mkdir -p -- "$1" && tar -xf - -C "$1"'
+        )
+        host_cmd = [
+            "flatpak-spawn",
+            "--host",
+            "sh",
+            "-c",
+            host_script,
+            "sh",
+            str(dest_dir),
+            clean_flag,
+        ]
+        p_tar = subprocess.Popen(tar_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p_host = subprocess.Popen(
+            host_cmd,
+            stdin=p_tar.stdout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        if p_tar.stdout:
+            p_tar.stdout.close()
+        _, err_host = p_host.communicate(timeout=30)
+        p_tar.wait(timeout=5)
+        if p_host.returncode != 0:
+            logger.debug(
+                "host_copy_directory failed for %s: %s",
+                dest_dir,
+                err_host.decode("utf-8", errors="ignore"),
+            )
+            return False
+        return True
+    except Exception as err:
+        logger.debug("host_copy_directory exception for %s: %s", dest_dir, err)
+        return False
+
+
+def host_remove_path(target_path: Path) -> bool:
+    """Remove a user file, symlink, or directory on the host via flatpak-spawn."""
+    if not (is_in_flatpak_sandbox() and shutil.which("flatpak-spawn")):
+        return False
+    if not _is_safe_host_path(target_path):
+        logger.warning("Refusing host_remove_path on unsafe path: %s", target_path)
+        return False
+    try:
+        res = subprocess.run(
+            ["flatpak-spawn", "--host", "rm", "-rf", "--", str(target_path)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception as err:
+        logger.debug("host_remove_path exception for %s: %s", target_path, err)
+        return False
+
+
+def host_symlink(link_target: str, dest_path: Path) -> bool:
+    """Create or replace a symbolic link on the host via flatpak-spawn."""
+    if not (is_in_flatpak_sandbox() and shutil.which("flatpak-spawn")):
+        return False
+    if not _is_safe_host_path(dest_path):
+        logger.warning("Refusing host_symlink on unsafe path: %s", dest_path)
+        return False
+    try:
+        host_script = 'mkdir -p -- "$1" && rm -rf -- "$2" && ln -s -- "$3" "$2"'
+        res = subprocess.run(
+            [
+                "flatpak-spawn",
+                "--host",
+                "sh",
+                "-c",
+                host_script,
+                "sh",
+                str(dest_path.parent),
+                str(dest_path),
+                link_target,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception as err:
+        logger.debug("host_symlink exception for %s -> %s: %s", dest_path, link_target, err)
+        return False
+
+
+def host_copy_file(source_file: Path, dest_path: Path) -> bool:
+    """Copy a single file from sandbox to host via flatpak-spawn stdin streaming."""
+    if not (is_in_flatpak_sandbox() and shutil.which("flatpak-spawn")):
+        return False
+    if not _is_safe_host_path(dest_path):
+        logger.warning("Refusing host_copy_file on unsafe path: %s", dest_path)
+        return False
+    try:
+        data = source_file.read_bytes()
+        host_script = 'mkdir -p -- "$1" && rm -rf -- "$2" && cat > "$2"'
+        res = subprocess.run(
+            [
+                "flatpak-spawn",
+                "--host",
+                "sh",
+                "-c",
+                host_script,
+                "sh",
+                str(dest_path.parent),
+                str(dest_path),
+            ],
+            input=data,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception as err:
+        logger.debug("host_copy_file exception for %s -> %s: %s", source_file, dest_path, err)
+        return False
 
 
 class SandboxBridge:
@@ -289,6 +551,9 @@ class SandboxBridge:
         with open(override_file, "w", encoding="utf-8") as f:
             parser.write(f)
 
+        # Protect GnomeThemeManager's own sandbox from being downgraded to :ro by global overrides
+        ensure_self_flatpak_writable_override()
+
     def propagate_to_flatpak(
         self,
         gtk_theme: str | None = None,
@@ -348,6 +613,8 @@ class SandboxBridge:
                 has_error = True
 
             if not has_error:
+                if is_in_flatpak_sandbox():
+                    ensure_self_flatpak_writable_override()
                 messages.append(
                     "Flatpak filesystem overrides and environment variables configured successfully."
                 )
