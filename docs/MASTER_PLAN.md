@@ -606,8 +606,15 @@ host/snap/flatpak con fallback theme scegliibili dall'utente.
 #### Task 6.5 — Export/import profili [P2]
 - Bundle JSON singolo (profilo + preset light + dark)
 
+#### Task 6.6 — Sezione Info / About Dialog nell'app [P1 - ASSOLUTO]
+- Finestra nativa `Adw.AboutDialog` (o `Adw.AboutWindow`) accessibile dal menu principale dell'app
+- Versione dinamica da `gnome_theme_manager.__version__`
+- Identificativo app `io.github.granafilo.ThemeManager`, link issue tracker, licenza GPL-3.0 e dettagli runtime sandbox (Flatpak/Snap/Host)
+- Localizzazione completa gettext (en/it)
+
 **Acceptance Criteria globali Fase 6:**
 - [ ] Switch automatico su color-scheme; apply al reboot; round-trip export
+- [ ] Finestra Info/About visualizza versione corretta, crediti e stato sandbox
 - [ ] i18n §2.8 · coverage ≥80% · protocollo §1.4
 
 ---
