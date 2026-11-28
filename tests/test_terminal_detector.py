@@ -149,7 +149,11 @@ def test_env_ptyxis_detection() -> None:
 
 def test_env_term_program_detection() -> None:
     """Verify active session detected via TERM_PROGRAM env var."""
-    with patch.dict("os.environ", {"TERM_PROGRAM": "WezTerm"}):
+    with patch.dict(
+        "os.environ",
+        {"TERM_PROGRAM": "WezTerm"},
+        clear=True,
+    ):
         with patch(
             "gnome_theme_manager.core.terminal_detector.is_terminal_installed", return_value=True
         ):
@@ -161,7 +165,11 @@ def test_env_term_program_detection() -> None:
 
 def test_env_custom_terminal_detection() -> None:
     """Verify active session detected via $TERMINAL env var."""
-    with patch.dict("os.environ", {"TERMINAL": "alacritty"}):
+    with patch.dict(
+        "os.environ",
+        {"TERMINAL": "alacritty"},
+        clear=True,
+    ):
         with patch(
             "gnome_theme_manager.core.terminal_detector.is_terminal_installed", return_value=True
         ):
