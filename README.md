@@ -13,7 +13,7 @@ A modern, native theme manager and customization suite designed for the **GNOME 
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/License-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![CI Tests](https://github.com/granafilo/GnomeThemeManager/actions/workflows/tests.yml/badge.svg)](https://github.com/granafilo/GnomeThemeManager/actions)
 
-**Current release:** v1.5.3
+**Current release:** v1.5.4
 
 [![GNOME Theme Manager Showcase](docs/screenshot/01-current-status.png)](docs/screenshot/01-current-status.png)
 
@@ -83,13 +83,13 @@ GNOME Theme Manager targets modern GNOME desktop releases (GNOME 42+) and is act
 GNOME Theme Manager is distributed primarily via **Flatpak**, guaranteeing sandboxed security along with native system configuration access.
 
 ### Standalone Bundle (`.flatpak`)
-Download `GNOMEThemeManager-1.5.3-x86_64.flatpak` from the latest [GitHub Releases](https://github.com/granafilo/GnomeThemeManager/releases):
+Download `GNOMEThemeManager-1.5.4-x86_64.flatpak` from the latest [GitHub Releases](https://github.com/granafilo/GnomeThemeManager/releases):
 
 - **GUI (All distributions: Ubuntu, Fedora, Debian, Arch, CachyOS, Zorin OS)**:
   Double-click the `.flatpak` file in Files / Nautilus, or right-click -> Open With GNOME Software, and click **Install**.
 - **Terminal (User mode, no root required)**:
   ```bash
-  flatpak install --user GNOMEThemeManager-1.5.3-x86_64.flatpak
+  flatpak install --user GNOMEThemeManager-1.5.4-x86_64.flatpak
   ```
 
 ### Launching the Application

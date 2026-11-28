@@ -2,6 +2,17 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.5.4] - 2026-11-28
+
+### Fixed
+- **Flatpak Sandbox Host Command Delegation**: Delegate Flatpak commands to host via `flatpak-spawn --host` to prevent `FileNotFoundError` (Errno 2) when flatpak binary is not inside the sandbox container.
+- **Installer Path Normalization & Read-Only Sandbox**: Normalize theme and icon paths anchored to user home, and automatically fallback to writable directories or host tar streaming upon encountering read-only filesystems (Errno 30).
+- **Extension Manager Package Resolution**: Correct Fedora package mapping to `gnome-shell-extension-manager` and prioritize Flathub as the default recommended installation target.
+- **Deterministic Test Environment**: Isolate active desktop session environment variables in terminal detector tests to avoid test pollution from host session.
+
+### Changed
+- **Packaging Streamline**: Remove obsolete `.flatpakref` generation and standardize completely on standalone `.flatpak` bundle.
+
 ## [1.5.3] - 2026-09-17
 
 ### Added

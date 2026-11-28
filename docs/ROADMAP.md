@@ -1,7 +1,7 @@
 # 🗺️ Development Roadmap — GNOME Theme Manager
 
 Last updated: September 17, 2026
-Current version: v1.5.3 (Phase 1.5.3 — Multi-Distro Terminal & Debian 13 Support — completed)
+Current version: v1.5.4 (Phase 1.5.4 — Flatpak Sandbox Delegation & Path Normalization — completed)
 Status: Active development — next: Phase 6 (Profiles & Automations, v1.6)
 
 ## 📊 Completed Phases
@@ -15,7 +15,7 @@ Status: Active development — next: Phase 6 (Profiles & Automations, v1.6)
 | 4 | v1.4.0 | Editors (Global Themes, Icons, Fonts) | ✅ Completed |
 | 4.5 | v1.4.1 | Snap Integration & Maintenance | ✅ Completed |
 | 4.8 | v1.4.8 | Pre-Store Stabilization | ✅ Completed |
-| 5 | v1.5.0 → v1.5.3 | Online Store, Extensions & Multi-Distro Terminal Support | ✅ Completed (September 2026) |
+| 5 | v1.5.0 → v1.5.4 | Online Store, Extensions & Multi-Distro Terminal Support | ✅ Completed (November 2026) |
 
 ## 🎯 Phase 6 — Profiles & Automations (v1.6)
 
