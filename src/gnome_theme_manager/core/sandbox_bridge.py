@@ -249,6 +249,9 @@ def ensure_self_flatpak_writable_override(home_dir: Path | None = None) -> bool:
                 cleaned_list.append(req)
 
         parser.set("Context", "filesystems", ";".join(cleaned_list) + ";")
+        if not parser.has_section("Environment"):
+            parser.add_section("Environment")
+        parser.set("Environment", "GTK_THEME", "")
         with open(override_file, "w", encoding="utf-8") as f:
             parser.write(f)
         return True
@@ -415,6 +418,23 @@ class SandboxBridge:
             return True
         return is_in_flatpak_sandbox()
 
+    def _check_snap_gtk_common_themes_fs(self) -> bool:
+        """Check if gtk-common-themes snap is present via host/container filesystem paths."""
+        for candidate in (
+            Path("/snap/gtk-common-themes"),
+            Path("/run/host/snap/gtk-common-themes"),
+            Path.home() / "snap" / "gtk-common-themes",
+        ):
+            if candidate.exists():
+                return True
+        for snaps_dir in (
+            Path("/var/lib/snapd/snaps"),
+            Path("/run/host/var/lib/snapd/snaps"),
+        ):
+            if snaps_dir.is_dir() and list(snaps_dir.glob("gtk-common-themes*")):
+                return True
+        return False
+
     def get_sandbox_status(self) -> SandboxStatus:
         """Retrieve diagnostic status of detected sandbox runtimes."""
         snap_avail = self.is_snap_available()
@@ -436,15 +456,20 @@ class SandboxBridge:
                 except (subprocess.SubprocessError, FileNotFoundError, OSError):
                     snap_gtk_common_installed = False
             elif is_in_flatpak_sandbox():
-                snap_gtk_common_installed = (
-                    Path("/snap/gtk-common-themes").exists()
-                    or (Path.home() / "snap/gtk-common-themes").exists()
-                    or bool(
-                        list(Path("/var/lib/snapd/snaps").glob("gtk-common-themes*"))
-                        if Path("/var/lib/snapd/snaps").is_dir()
-                        else []
-                    )
-                )
+                if shutil.which("flatpak-spawn") is not None:
+                    try:
+                        res = subprocess.run(
+                            ["flatpak-spawn", "--host", "snap", "list", "gtk-common-themes"],
+                            capture_output=True,
+                            text=True,
+                            timeout=10,
+                            check=False,
+                        )
+                        snap_gtk_common_installed = res.returncode == 0
+                    except (subprocess.SubprocessError, FileNotFoundError, OSError):
+                        snap_gtk_common_installed = False
+                if not snap_gtk_common_installed:
+                    snap_gtk_common_installed = self._check_snap_gtk_common_themes_fs()
 
         if flatpak_avail:
             can_run_flatpak = shutil.which("flatpak") is not None or (
@@ -669,33 +694,49 @@ class SandboxBridge:
 
         gtk_common_installed = False
         cmd = self.build_snap_command("gtk-common-themes")
-        try:
-            res = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            gtk_common_installed = res.returncode == 0
-        except subprocess.TimeoutExpired:
-            warn_msg = "Timeout querying 'gtk-common-themes' snap."
-            logger.warning(warn_msg)
-            warnings.append(warn_msg)
-            return PropagationResult(
-                snap_success=False,
-                snap_messages=["Error querying Snap."],
-                warnings=warnings,
-            )
-        except Exception:
-            warn_msg = "Error querying Snap."
-            logger.warning(warn_msg)
-            warnings.append(warn_msg)
-            return PropagationResult(
-                snap_success=False,
-                snap_messages=["Error querying Snap."],
-                warnings=warnings,
-            )
+        if shutil.which("snap") is not None:
+            try:
+                res = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                gtk_common_installed = res.returncode == 0
+            except subprocess.TimeoutExpired:
+                warn_msg = "Timeout querying 'gtk-common-themes' snap."
+                logger.warning(warn_msg)
+                warnings.append(warn_msg)
+                return PropagationResult(
+                    snap_success=False,
+                    snap_messages=["Error querying Snap."],
+                    warnings=warnings,
+                )
+            except Exception:
+                warn_msg = "Error querying Snap."
+                logger.warning(warn_msg)
+                warnings.append(warn_msg)
+                return PropagationResult(
+                    snap_success=False,
+                    snap_messages=["Error querying Snap."],
+                    warnings=warnings,
+                )
+        elif is_in_flatpak_sandbox():
+            if shutil.which("flatpak-spawn") is not None:
+                try:
+                    res = subprocess.run(
+                        ["flatpak-spawn", "--host", *cmd],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    gtk_common_installed = res.returncode == 0
+                except (subprocess.SubprocessError, FileNotFoundError, OSError):
+                    gtk_common_installed = False
+            if not gtk_common_installed:
+                gtk_common_installed = self._check_snap_gtk_common_themes_fs()
 
         if not gtk_common_installed:
             warn_msg = (

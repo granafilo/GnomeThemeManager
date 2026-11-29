@@ -4,6 +4,7 @@
   <requires lib="libadwaita" version="1.0"/>
   <object class="GtkFontDialog" id="font_dialog">
     <property name="title" translatable="yes">Select Font</property>
+    <property name="modal">true</property>
   </object>
   <object class="GtkStack" id="page_root">
     <property name="transition-type">crossfade</property>

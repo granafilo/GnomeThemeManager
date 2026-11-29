@@ -323,3 +323,34 @@ toolbarview > headerbar {
     color: @accent_fg_color;
 }
 
+/* 15. Input & Dialog Semantic Contrast Safeguards */
+entry,
+entry > text,
+spinbutton,
+spinbutton > text,
+searchentry,
+searchentry > text {
+    color: @view_fg_color;
+    caret-color: @view_fg_color;
+}
+
+window.dialog,
+window.fontchooser {
+    background-color: @dialog_bg_color;
+    color: @dialog_fg_color;
+}
+
+window.dialog headerbar,
+window.fontchooser headerbar,
+headerbar.titlebar {
+    background-image: none;
+    background-color: @headerbar_bg_color;
+    color: @headerbar_fg_color;
+}
+
+window.dialog headerbar button:not(.suggested-action):not(.destructive-action),
+window.fontchooser headerbar button:not(.suggested-action):not(.destructive-action) {
+    color: @headerbar_fg_color;
+}
+
+

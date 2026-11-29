@@ -5,7 +5,7 @@
 import errno
 import shutil
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -403,3 +403,58 @@ def test_theme_and_shell_fork_managers_errno30_host_bridge_coexistence(
     # Revert on read-only FS must delegate to host_remove_path
     assert gtk_mgr.revert_fork("UnifiedCustom") is True
     assert not gtk_fork.fork_path.exists()
+
+
+def test_propagate_to_snap_in_flatpak_sandbox_via_host_spawn_and_fs_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify propagate_to_snap inside Flatpak sandbox queries host snap or filesystem without 'Error querying Snap.'."""
+    from gnome_theme_manager.core.sandbox_bridge import SandboxBridge
+
+    bridge = SandboxBridge()
+    (tmp_path / "snap").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    monkeypatch.setattr(
+        "gnome_theme_manager.core.sandbox_bridge.is_in_flatpak_sandbox", lambda: True
+    )
+
+    # 1. flatpak-spawn available and host snap list succeeds
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda cmd: "/usr/bin/flatpak-spawn" if cmd == "flatpak-spawn" else None,
+    )
+    mock_ok = MagicMock(returncode=0, stdout="gtk-common-themes", stderr="")
+    with patch("subprocess.run", return_value=mock_ok) as mock_run:
+        res = bridge.propagate_to_snap(icon_theme="Fluent-dark")
+        assert res.snap_success is True
+        assert res.warnings == []
+        mock_run.assert_called_once()
+        assert mock_run.call_args[0][0][:2] == ["flatpak-spawn", "--host"]
+
+    # 2. flatpak-spawn unavailable, fallback to ~/snap/gtk-common-themes on filesystem
+    monkeypatch.setattr("shutil.which", lambda _cmd: None)
+    (tmp_path / "snap" / "gtk-common-themes").mkdir(parents=True, exist_ok=True)
+    res_fs = bridge.propagate_to_snap(icon_theme="Fluent-dark")
+    assert res_fs.snap_success is True
+    assert res_fs.warnings == []
+    assert "Error querying Snap." not in " ".join(res_fs.snap_messages)
+
+
+def test_sanitize_gtk4_css_variables(tmp_path: Path) -> None:
+    """Verify sanitize_gtk4_css_variables converts GTK 4.16+ var(--foo-bar) to GTK 4.14 @foo_bar."""
+    from gnome_theme_manager.core.gtk4_linker import sanitize_gtk4_css_variables
+
+    css_file = tmp_path / "gtk.css"
+    css_file.write_text(
+        "button.color-button { background: var(--accent-bg-color); color: var( --window-fg-color ); }\n",
+        encoding="utf-8",
+    )
+    assert sanitize_gtk4_css_variables(css_file) is True
+    updated = css_file.read_text(encoding="utf-8")
+    assert "var(--" not in updated
+    assert "background: @accent_bg_color;" in updated
+    assert "color: @window_fg_color;" in updated
+    # Second run is a no-op
+    assert sanitize_gtk4_css_variables(css_file) is False
+
+

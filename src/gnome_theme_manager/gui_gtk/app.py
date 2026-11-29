@@ -2,7 +2,11 @@
 
 """Main module for the Libadwaita application (GnomeThemeApplication)."""
 
+import os
+
 import gi
+
+os.environ.pop("GTK_THEME", None)
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")

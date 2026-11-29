@@ -25,7 +25,7 @@ from .fallback import FallbackManager
 from .fonts import FontConfig
 from .global_themes import GlobalTheme, GlobalThemeManager
 from .gsettings import GSettingsClient
-from .gtk4_linker import GTK4ThemeLinker
+from .gtk4_linker import GTK4ThemeLinker, sanitize_gtk4_css_variables
 from .icon_fallback import IconFallbackResolver, IconResolutionResult
 from .installer import ThemeInstaller
 from .models import (
@@ -113,6 +113,8 @@ class ThemeManager:
 
         self._scanner = scanner or ThemeScanner()
         self._gtk4_linker = gtk4_linker or GTK4ThemeLinker()
+        for css_name in ("gtk.css", "gtk-dark.css", "libadwaita.css", "libadwaita-dark.css"):
+            sanitize_gtk4_css_variables(self._gtk4_linker.config_dir / css_name)
         self._installer = installer or ThemeInstaller()
         self._presets = presets or PresetManager()
         self._sandbox = sandbox_bridge or SandboxBridge()

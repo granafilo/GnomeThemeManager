@@ -3,10 +3,24 @@
 """Native GTK4 / Libadwaita GUI module."""
 
 import logging
+import os
 import sys
 from collections.abc import Sequence
 
 logger = logging.getLogger("gnome_theme_manager.gui_gtk")
+
+
+def _sanitize_libadwaita_env() -> None:
+    """Ensure legacy GTK_THEME env var does not disable Libadwaita AdwStyleManager and sanitize user GTK4 CSS."""
+    os.environ.pop("GTK_THEME", None)
+    try:
+        from ..core.constants import GTK4_CONFIG_DIR
+        from ..core.gtk4_linker import sanitize_gtk4_css_variables
+
+        for css_name in ("gtk.css", "gtk-dark.css", "libadwaita.css", "libadwaita-dark.css"):
+            sanitize_gtk4_css_variables(GTK4_CONFIG_DIR / css_name)
+    except Exception:
+        pass
 
 
 def is_gtk_available() -> bool:
@@ -16,6 +30,7 @@ def is_gtk_available() -> bool:
         True if PyGObject, Gtk 4.0, and Adw 1 modules can be imported, False otherwise.
     """
     try:
+        _sanitize_libadwaita_env()
         import gi
 
         gi.require_version("Gtk", "4.0")

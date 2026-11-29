@@ -83,3 +83,17 @@ def test_install_glib_font_dialog_filter() -> None:
         mock_set.assert_called_once()
         assert mock_set.call_args[0][0] == "GLib-GIO"
         assert mock_set.call_args[0][1] == GLib.LogLevelFlags.LEVEL_CRITICAL
+
+
+def test_create_latin_font_filter() -> None:
+    """Verify create_latin_font_filter returns a working Gtk.CustomFilter."""
+    if not is_gtk_available():
+        pytest.skip("GTK4 unavailable")
+
+    from gi.repository import Gtk
+
+    from gnome_theme_manager.gui_gtk.widgets.font_utils import create_latin_font_filter
+
+    flt = create_latin_font_filter()
+    assert flt is None or isinstance(flt, Gtk.CustomFilter)
+

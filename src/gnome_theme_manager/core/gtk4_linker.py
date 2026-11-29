@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from pathlib import Path
@@ -29,6 +30,30 @@ from .sandbox_bridge import (
 )
 
 logger = logging.getLogger("gnome_theme_manager.core")
+
+
+def sanitize_gtk4_css_variables(css_file: Path) -> bool:
+    """Replace GTK 4.16+ var(--foo-bar) references with GTK 4.14-compatible @foo_bar tokens in user themes."""
+    try:
+        if not css_file.exists() and not css_file.is_symlink():
+            return False
+        real_path = css_file.resolve()
+        if not real_path.is_file() or not os.access(real_path, os.W_OK):
+            return False
+        content = real_path.read_text(encoding="utf-8", errors="ignore")
+        if "var(--" not in content:
+            return False
+        sanitized = re.sub(
+            r"var\(\s*--([a-zA-Z0-9_-]+)\s*\)",
+            lambda m: "@" + m.group(1).replace("-", "_"),
+            content,
+        )
+        if sanitized != content:
+            real_path.write_text(sanitized, encoding="utf-8")
+            return True
+    except Exception as err:
+        logger.debug("Could not sanitize CSS variables in %s: %s", css_file, err)
+    return False
 
 
 class GTK4ThemeLinker:
@@ -405,6 +430,10 @@ class GTK4ThemeLinker:
             if (source_dir / "assets").exists()
             else (theme_path / "assets" if (theme_path / "assets").exists() else None),
         }
+
+        for target_src in targets_to_process.values():
+            if target_src is not None and target_src.suffix == ".css":
+                sanitize_gtk4_css_variables(target_src)
 
         rollback_info: list[tuple[Path, dict[str, Any]]] = []
         new_entries = {}

@@ -375,7 +375,7 @@ class MainWindow(Adw.ApplicationWindow):
                 Gtk.StyleContext.add_provider_for_display(
                     display,
                     css_provider,
-                    Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+                    Gtk.STYLE_PROVIDER_PRIORITY_USER + 1,
                 )
         except Exception as err:
             logger.warning("Failed to apply custom CSS styling: %s", err)
@@ -449,6 +449,19 @@ class MainWindow(Adw.ApplicationWindow):
         icon_theme = Gtk.IconTheme.get_for_display(display) if display else None
 
         def visit(w: Gtk.Widget) -> None:
+            if (
+                isinstance(w, Gtk.Label)
+                and hasattr(w, "get_css_classes")
+                and "dim-label" in w.get_css_classes()
+            ):
+                parent = w.get_parent()
+                if (
+                    parent is not None
+                    and hasattr(parent, "get_css_classes")
+                    and "labels" in parent.get_css_classes()
+                ):
+                    w.set_vexpand(True)
+                    w.set_wrap(True)
             if isinstance(w, Gtk.Image):
                 icon_name = w.get_icon_name()
                 if icon_name:
@@ -672,7 +685,12 @@ class MainWindow(Adw.ApplicationWindow):
             self.feedback_label.set_label(message)
 
         msg_lower = message.lower()
-        has_error_kw = (
+        is_applied_with_warnings = (
+            not is_error
+            and ("warnings:" in msg_lower or "avvisi:" in msg_lower)
+            and ("applied" in msg_lower or "applicat" in msg_lower)
+        )
+        has_error_kw = not is_applied_with_warnings and (
             is_error
             or "error" in msg_lower
             or "failed" in msg_lower

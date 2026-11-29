@@ -27,7 +27,7 @@ from ...core.fonts import (
     DEFAULT_MONOSPACE_FONT,
     FontConfig,
 )
-from ..widgets.font_utils import safe_set_font_desc
+from ..widgets.font_utils import create_latin_font_filter, safe_set_font_desc
 
 if TYPE_CHECKING:
     from ...core.manager import ThemeManager
@@ -58,6 +58,12 @@ class FontsPage:
         self.ready_view: Adw.ToolbarView = builder.get_object("ready")
         self.error_view: Gtk.CenterBox = builder.get_object("error")
         self.error_label: Gtk.Label = builder.get_object("error_label")
+
+        self.font_dialog: Gtk.FontDialog | None = builder.get_object("font_dialog")
+        if self.font_dialog is not None and hasattr(self.font_dialog, "set_filter"):
+            latin_filter = create_latin_font_filter()
+            if latin_filter is not None:
+                self.font_dialog.set_filter(latin_filter)
 
         self.interface_font_btn: Gtk.FontDialogButton = builder.get_object("interface_font_btn")
         self.document_font_btn: Gtk.FontDialogButton = builder.get_object("document_font_btn")
